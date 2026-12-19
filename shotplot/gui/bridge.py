@@ -11,8 +11,10 @@ from pathlib import Path
 import cv2 as cv
 import numpy as np
 
+from shotplot.dataset import UNIT_TO_MM
 from shotplot.gui.controls import COLOR_PRESETS, CUSTOM, SLIDERS, preset_values
 from shotplot.gui.session import GuiSession, parse_length
+from shotplot.gui.steps import STEPS
 
 READ_ERROR = "Couldn't read this image. Export it as JPEG or PNG and try again."
 MAX_INPUT_PX = 4096    # longest side of the analysed image
@@ -20,6 +22,22 @@ MAX_PREVIEW_PX = 1600  # longest side of step previews sent to the page
 # The photo itself (while placing corners) goes at full analysed size, so the
 # page can zoom in on real detail; it is sent once per upload.
 JPEG_QUALITY = 90
+# Step previews and pipeline outputs go as lossless PNG: the page shows them
+# exactly as the pipeline drew them, with no compression or filtering.
+CORNERS_TITLE = "Corners"
+# The desktop GUI's last instruction points at its console; the page has a results panel.
+INSTR_DONE = "Done. Move a slider to re-run from that step, or save the record."
+# The results panel: the two headline spreads, then the other figures.
+HEADLINE_METRICS = ("horizontal_spread", "vertical_spread")
+STAT_METRICS = (("cep", "CEP (50%)"), ("r95", "R95"), ("extreme_spread", "Extreme spread"),
+                ("mean_radius", "Mean radius"), ("sigma_x", "σx"), ("sigma_y", "σy"),
+                ("sigma_radial", "Radial σ"), ("cep_mrad", "CEP angle"),
+                ("extreme_spread_mrad", "ES angle"))
+
+
+def _png_url(image: np.ndarray) -> str | None:
+    ok, buf = cv.imencode(".png", image)
+    return "data:image/png;base64," + _b64(buf.tobytes()) if ok else None
 
 
 def _fit(image: np.ndarray, limit: int) -> np.ndarray:
@@ -46,6 +64,7 @@ class WebBridge:
         self._preview_scale = 1.0           # analysed px per preview px
         self._preview_size = [0, 0]
         self._committed_target = None
+        self._sent_outputs = None           # result whose output images were last sent
 
     # --- state ------------------------------------------------------------
     def _state(self) -> str:
@@ -53,11 +72,15 @@ class WebBridge:
         preview_url = None
         current = s.preview
         if current is not None and current is not self._sent_preview:
-            limit = MAX_INPUT_PX if s.step_index < 0 else MAX_PREVIEW_PX
-            small = _fit(current, limit)
-            ok, buf = cv.imencode(".jpg", small, [cv.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
-            if ok:
-                preview_url = "data:image/jpeg;base64," + _b64(buf.tobytes())
+            if s.step_index < 0:
+                small = _fit(current, MAX_INPUT_PX)
+                ok, buf = cv.imencode(".jpg", small, [cv.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
+                if ok:
+                    preview_url = "data:image/jpeg;base64," + _b64(buf.tobytes())
+            else:
+                small = _fit(current, MAX_PREVIEW_PX)
+                preview_url = _png_url(small)
+            if preview_url:
                 self._sent_preview = current
                 self._preview_size = [small.shape[1], small.shape[0]]
                 self._preview_scale = current.shape[1] / small.shape[1]
@@ -65,7 +88,7 @@ class WebBridge:
         corners = [[x / k, y / k] for x, y in s.corners] if s.step_index < 0 else []
         logs, self._logs = self._logs, []
         return json.dumps({
-            "instruction": s.instruction(),
+            "instruction": INSTR_DONE if s.finished else s.instruction(),
             "step": s.step_index,
             "finished": s.finished,
             "run_label": "Finished" if s.finished else "Run next",
@@ -76,7 +99,63 @@ class WebBridge:
             "logs": logs,
             "color_preset": s.color_preset(),
             "sliders": {spec.key: s.slider_value(spec.key) for spec in SLIDERS},
+            "corner_count": len(s.corners),
+            "steps": self._steps(),
+            "results": self._results(),
+            "outputs": self._outputs(),
         }, ensure_ascii=False)
+
+    def _steps(self) -> list[dict]:
+        """The progress bar: corners, then each pipeline step; the one on screen
+        is "current", the ones before it "done"."""
+        shown = self.session.step_index + 1
+        titles = [CORNERS_TITLE] + [step.title for step in STEPS]
+        return [{"title": t, "state": "done" if i < shown else
+                 "current" if i == shown else "pending"} for i, t in enumerate(titles)]
+
+    def _result(self):
+        s = self.session
+        return s.pipeline.current_result() if s.finished and s.pipeline else None
+
+    def _results(self) -> dict | None:
+        """Figures for the results panel, in the report units; None before the end."""
+        result = self._result()
+        if result is None:
+            return None
+        units = self.session.report_units
+        per_unit = UNIT_TO_MM[units]
+
+        def figure(name, label):
+            m = result.metrics.get(name)
+            v = None if m is None else m.value
+            if m is not None and m.kind == "length":
+                value, unit = (None if v is None else round(v / per_unit, 2)), units
+            else:
+                value, unit = (None if v is None else round(v, 2)), (m.units if m else "")
+            text = "n/a" if value is None else f"{value:.2f}"
+            return {"key": name, "label": label, "value": value, "text": text, "unit": unit}
+
+        return {
+            "shots": result.group.n,
+            "units": units,
+            "headline": [figure(n, result.metrics[n].label) for n in HEADLINE_METRICS],
+            "stats": [figure(n, label) for n, label in STAT_METRICS],
+            "warnings": list(result.warnings),
+        }
+
+    def _outputs(self) -> list[dict] | None:
+        """Each step's output image, as drawn (lossless PNG), once per new result."""
+        result = self._result()
+        if result is None or result is self._sent_outputs:
+            return None
+        self._sent_outputs = result
+        out = []
+        for step in STEPS:
+            image = result.previews.get(step.role)
+            url = None if image is None else _png_url(_fit(image, MAX_PREVIEW_PX))
+            if url:
+                out.append({"role": step.role, "title": step.title, "image": url})
+        return out
 
     def sliders(self) -> str:
         return json.dumps([{"key": s.key, "label": s.label, "group": s.group,

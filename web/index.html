@@ -9,68 +9,132 @@
 </head>
 <body>
 <header class="topbar">
-  <h1>flyplot</h1>
-  <span class="tagline">Shot-group analysis</span>
+  <div class="brand">
+    <svg width="26" height="26" viewBox="0 0 28 28" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><circle cx="14" cy="14" r="11"/><circle cx="14" cy="14" r="5"/><path d="M14 1v6M14 21v6M1 14h6M21 14h6"/></svg>
+    <h1>flyplot</h1>
+    <span class="tagline">Shot-group analysis</span>
+  </div>
+  <span class="privacy">
+    <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2" y="5" width="8" height="6" rx="1"/><path d="M4 5V3.5a2 2 0 0 1 4 0V5"/></svg>
+    Your photo never leaves your computer
+  </span>
+  <a class="source" href="https://github.com/Flygonial/nerf-flyplot">Source on GitHub</a>
 </header>
+
+<nav class="steps" aria-label="Analysis steps"><ol id="steps"></ol></nav>
 
 <div class="layout">
   <aside class="sidebar">
     <section>
-      <h2>Image</h2>
-      <label class="file-button">
-        <input type="file" id="file" accept="image/*">
-        <span>Choose image…</span>
-      </label>
-      <div id="file-name" class="muted">No image loaded</div>
-      <div class="button-row">
-        <button type="button" id="save" data-needs-engine disabled>Save record</button>
-        <button type="button" id="csv" data-needs-engine disabled>Download CSV</button>
-        <button type="button" id="overlay" data-needs-engine disabled>Download overlay</button>
+      <h2>Photo</h2>
+      <div class="file-card">
+        <div class="file-info">
+          <div id="file-name" class="file-name">No image loaded</div>
+          <div id="file-meta" class="muted">JPEG or PNG with each hit marked by a coloured dot</div>
+        </div>
+        <label class="file-button">
+          <input type="file" id="file" accept="image/*">
+          <span id="file-label">Choose image</span>
+        </label>
       </div>
+    </section>
+
+    <section id="corners-section" hidden>
+      <h2>Target corners</h2>
+      <ol id="corner-list" class="corner-list"></ol>
+      <p class="hint">Any order works. Space or Ctrl+Z undoes the last corner.</p>
     </section>
 
     <section>
       <h2>Target</h2>
-      <div class="grid">
-        <label for="width">Width</label>
-        <input id="width" inputmode="decimal" autocomplete="off" data-needs-engine disabled>
-        <select id="unit" aria-label="Target size unit" data-needs-engine disabled>
-          <option>in</option><option>mm</option><option>cm</option>
-        </select>
-        <label for="height">Height</label>
-        <input id="height" inputmode="decimal" autocomplete="off" data-needs-engine disabled>
-        <span></span>
-        <label for="range">Range <span class="muted">(optional)</span></label>
-        <input id="range" inputmode="decimal" autocomplete="off" data-needs-engine disabled>
-        <select id="range-unit" aria-label="Range unit" data-needs-engine disabled>
-          <option>ft</option><option>m</option><option>yd</option>
-        </select>
+      <div class="fields">
+        <label class="field">Width
+          <input id="width" inputmode="decimal" autocomplete="off" data-needs-engine disabled>
+        </label>
+        <label class="field">Height
+          <input id="height" inputmode="decimal" autocomplete="off" data-needs-engine disabled>
+        </label>
+        <label class="field">Size unit
+          <select id="unit" data-needs-engine disabled>
+            <option>in</option><option>mm</option><option>cm</option>
+          </select>
+        </label>
+        <label class="field">Range
+          <span class="with-unit">
+            <input id="range" inputmode="decimal" autocomplete="off" placeholder="optional" data-needs-engine disabled>
+            <select id="range-unit" aria-label="Range unit" data-needs-engine disabled>
+              <option>ft</option><option>m</option><option>yd</option>
+            </select>
+          </span>
+        </label>
       </div>
-      <label class="check"><input type="checkbox" id="inches" checked data-needs-engine disabled> Show results in inches</label>
+      <div class="field">
+        <span id="report-label">Report in</span>
+        <div class="segmented" role="group" aria-labelledby="report-label">
+          <button type="button" id="units-in" aria-pressed="true" data-needs-engine disabled>in</button>
+          <button type="button" id="units-mm" aria-pressed="false" data-needs-engine disabled>mm</button>
+        </div>
+      </div>
     </section>
 
     <div id="sliders"></div>
 
-    <div class="button-row run-row">
+    <div class="run-row">
       <button type="button" id="undo" data-needs-engine disabled>Undo corner</button>
       <button type="button" id="run" class="accent" data-needs-engine disabled>Run next</button>
     </div>
 
-    <pre id="console" aria-live="polite"></pre>
+    <details id="log" class="log">
+      <summary>Analysis log</summary>
+      <pre id="console" aria-live="polite"></pre>
+    </details>
   </aside>
 
-  <main class="stage">
-    <canvas id="view" aria-label="Target image. Click the 4 corners of the target."></canvas>
-    <div id="loading" class="loading">Loading the analysis engine… (the first visit downloads about 20 MB)</div>
+  <main class="work">
+    <div id="instruction" class="instruction" aria-live="polite">Upload the annotated shot-plot image to begin.</div>
+    <div class="work-row">
+      <div class="stage-col">
+        <div class="stage">
+          <canvas id="view" aria-label="Target image. Click the 4 corners of the target."></canvas>
+          <div class="zoom-controls">
+            <button type="button" id="zoom-in" aria-label="Zoom in">+</button>
+            <button type="button" id="zoom-out" aria-label="Zoom out">−</button>
+            <button type="button" id="zoom-fit">Fit</button>
+          </div>
+          <div id="loading" class="loading">Loading the analysis engine… (the first visit downloads about 20 MB)</div>
+        </div>
+        <div class="stage-foot">
+          <div class="legend">
+            <span id="view-label" class="view-label"></span>
+            <span id="legend" class="legend-keys" hidden>
+              <span><i class="key key-cep"></i>CEP</span>
+              <span><i class="key key-r95"></i>R95</span>
+              <span><i class="key key-es"></i>Extreme spread</span>
+              <span><b class="key-centroid">+</b>Centroid</span>
+            </span>
+            <span class="muted-dark">Images are shown exactly as the pipeline draws them.</span>
+          </div>
+          <div id="outputs" class="outputs" role="group" aria-label="Pipeline outputs" hidden></div>
+        </div>
+      </div>
+
+      <section id="results" class="results" aria-label="Results" hidden>
+        <div>
+          <h2 id="results-title">Group size</h2>
+          <div id="headline" class="headline"></div>
+          <p class="hint">Widest left–right and top–bottom distance between hits.</p>
+        </div>
+        <div id="stats" class="stats"></div>
+        <div id="warnings" class="warnings" hidden></div>
+        <div class="downloads">
+          <button type="button" id="save" class="accent" data-needs-engine disabled>Save record</button>
+          <button type="button" id="csv" data-needs-engine disabled>Download shots CSV</button>
+          <button type="button" id="overlay" data-needs-engine disabled>Download overlay PNG</button>
+        </div>
+      </section>
+    </div>
   </main>
 </div>
-
-<div id="instruction" class="instruction">Upload the annotated shot-plot image to begin.</div>
-
-<footer>
-  Your photo never leaves your computer.
-  · <a href="https://github.com/Flygonial/nerf-flyplot">Source on GitHub</a>
-</footer>
 
 <script src="https://cdn.jsdelivr.net/pyodide/v314.0.8/full/pyodide.js"></script>
 <script src="app.js"></script>

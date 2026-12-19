@@ -189,6 +189,65 @@ class TestBridge(BridgeCase):
         self.assertTrue(any(lvl == "result" for _, lvl in self.logs))
 
 
+class TestPageState(BridgeCase):
+    def test_steps_track_progress(self):
+        st = self.call("load_image", "scene.png", self.data)
+        self.assertEqual([s["title"] for s in st["steps"]][:2], ["Corners", "Straighten target"])
+        self.assertEqual([s["state"] for s in st["steps"]],
+                         ["current"] + ["pending"] * 5)
+        st = self.click_corners(st, self.corners[:2])
+        self.assertEqual(st["corner_count"], 2)
+        st = self.finish()
+        self.assertEqual([s["state"] for s in st["steps"]], ["done"] * 5 + ["current"])
+
+    def test_step_previews_are_lossless_png(self):
+        st = self.call("load_image", "scene.png", self.data)
+        self.click_corners(st, self.corners)
+        self.call("set_target", "400", "300", "mm", "", "ft", False)
+        st = self.call("run_next")
+        self.assertTrue(st["preview"].startswith("data:image/png;base64,"))
+        raw = base64.b64decode(st["preview"].split(",", 1)[1])
+        sent = cv.imdecode(np.frombuffer(raw, np.uint8), cv.IMREAD_COLOR)
+        self.assertTrue(np.array_equal(sent, self.b.session.preview))
+
+    def test_results_only_when_finished(self):
+        st = self.call("load_image", "scene.png", self.data)
+        self.assertIsNone(st["results"])
+        self.assertIsNone(st["outputs"])
+
+    def test_results_lead_with_spreads(self):
+        st = self.finish()
+        r = st["results"]
+        self.assertEqual(r["shots"], 4)
+        self.assertEqual(r["units"], "in")
+        self.assertEqual([h["key"] for h in r["headline"]],
+                         ["horizontal_spread", "vertical_spread"])
+        metrics = self.b.session.pipeline.current_result().metrics
+        h_mm = metrics["horizontal_spread"].value
+        self.assertAlmostEqual(r["headline"][0]["value"], round(h_mm / 25.4, 2))
+        self.assertEqual(r["headline"][0]["unit"], "in")
+        self.assertEqual(r["headline"][0]["text"], f"{h_mm / 25.4:.2f}")
+        self.assertEqual(st["instruction"], "Done. Move a slider to re-run from that step, or save the record.")
+        cep = next(s for s in r["stats"] if s["key"] == "cep")
+        self.assertEqual(cep["label"], "CEP (50%)")
+        mrad = next(s for s in r["stats"] if s["key"] == "cep_mrad")
+        self.assertIsNone(mrad["value"])  # no range entered
+        self.assertEqual(mrad["text"], "n/a")
+        st = self.call("set_inches", False)
+        self.assertAlmostEqual(st["results"]["headline"][0]["value"], round(h_mm, 2))
+        self.assertEqual(st["results"]["headline"][0]["unit"], "mm")
+
+    def test_outputs_sent_once_per_result(self):
+        st = self.finish()
+        self.assertEqual([o["role"] for o in st["outputs"]],
+                         ["rectify", "segment", "blobs", "count", "shots"])
+        self.assertTrue(all(o["image"].startswith("data:image/png;base64,")
+                            for o in st["outputs"]))
+        self.assertIsNone(self.call("set_color_preset", "custom")["outputs"])  # no change
+        st = self.call("set_slider", "min_area_px", 5)
+        self.assertEqual(len(st["outputs"]), 5)  # re-run: a new result
+
+
 class TestExport(BridgeCase):
     def export(self, kind):
         out = json.loads(self.b.export(kind))

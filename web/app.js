@@ -22,6 +22,8 @@ const view = {
   fit: null,      // {scale, ox, oy} in canvas px: the view as last drawn
   zoom: null,     // {scale, ox, oy} while zoomed in; null = the default fitted view
   previewScale: 1,  // analysed-image px per preview px (from the bridge)
+  outputs: [],      // [{role, title, image}] of the latest result
+  selected: null,   // role of the output on screen, once finished
 };
 
 // --- zoom (mirrors shotplot/gui/zoom.py; keep the two in step) ---------------
@@ -63,9 +65,138 @@ function logLine(text, level = "info") {
   line.textContent = text;
   el.appendChild(line);
   el.scrollTop = el.scrollHeight;
+  if (level === "error") $("log").open = true;  // errors are never hidden
 }
 
 // --- bridge calls --------------------------------------------------------------
+const CORNER_NAMES = ["Corner 1", "Corner 2", "Corner 3", "Corner 4"];
+const SPREAD_ICONS = {
+  horizontal_spread: '<path d="M1 7h12M4 4L1 7l3 3M10 4l3 3-3 3"/>',
+  vertical_spread: '<path d="M7 1v12M4 4l3-3 3 3M4 10l3 3 3-3"/>',
+};
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function renderSteps(steps) {
+  const ol = $("steps");
+  ol.textContent = "";
+  steps.forEach((s, i) => {
+    const li = el("li", s.state);
+    if (s.state === "current") li.setAttribute("aria-current", "step");
+    li.append(el("span", "num", s.state === "done" ? "✓" : String(i + 1)), s.title);
+    ol.appendChild(li);
+  });
+}
+
+function renderCorners(st, hasImage) {
+  const section = $("corners-section");
+  section.hidden = !(hasImage && st.step < 0);
+  if (section.hidden) return;
+  const ol = $("corner-list");
+  ol.textContent = "";
+  CORNER_NAMES.forEach((name, i) => {
+    const state = i < st.corner_count ? "set" : i === st.corner_count ? "next" : "waiting";
+    const li = el("li", state);
+    li.append(el("span", "dot", String(i + 1)), state === "set" ? name : state === "next" ? name + ": next" : name);
+    ol.appendChild(li);
+  });
+}
+
+function renderResults(r) {
+  $("results").hidden = !r;
+  if (!r) return;
+  $("results-title").textContent = `Group size · ${r.shots} hit${r.shots === 1 ? "" : "s"}`;
+  const head = $("headline");
+  head.textContent = "";
+  for (const h of r.headline) {
+    const box = el("div", "big");
+    const label = el("span", "label");
+    label.innerHTML = `<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8">${SPREAD_ICONS[h.key] || ""}</svg>`;
+    label.append(h.label);
+    const value = el("span", "value", h.text);
+    if (h.value !== null) value.appendChild(el("span", "unit", h.unit));
+    box.append(label, value);
+    head.appendChild(box);
+  }
+  const stats = $("stats");
+  stats.textContent = "";
+  for (const s of r.stats) {
+    const box = el("div", "stat");
+    const value = el("div", "value", s.text);
+    if (s.value !== null) value.appendChild(el("span", "unit", s.unit));
+    box.append(el("div", "label", s.label), value);
+    stats.appendChild(box);
+  }
+  const warn = $("warnings");
+  warn.hidden = !r.warnings.length;
+  warn.textContent = r.warnings.join("\n");
+  for (const b of [$("units-in"), $("units-mm")]) {
+    b.setAttribute("aria-pressed", String(b.id === "units-" + r.units));
+  }
+}
+
+// Output thumbnails: the step images of the latest result, shown untouched.
+function renderOutputs(st) {
+  const strip = $("outputs");
+  if (!st.results) {
+    strip.hidden = true;
+    strip.textContent = "";
+    view.outputs = [];
+    view.selected = null;
+    return;
+  }
+  if (!st.outputs) return;  // unchanged since the last state
+  view.outputs = st.outputs;
+  strip.textContent = "";
+  for (const o of st.outputs) {
+    const b = el("button");
+    b.type = "button";
+    b.dataset.role = o.role;
+    const img = el("img");
+    img.src = o.image;
+    img.alt = "";
+    b.append(img, el("span", "", o.title));
+    b.addEventListener("click", () => showOutput(o.role));
+    strip.appendChild(b);
+  }
+  strip.hidden = false;
+  if (view.selected && view.selected !== "shots") showOutput(view.selected);
+  else markOutput("shots");
+}
+
+function markOutput(role) {
+  view.selected = role;
+  for (const b of $("outputs").children) b.setAttribute("aria-pressed", String(b.dataset.role === role));
+  const o = view.outputs.find((x) => x.role === role);
+  $("view-label").textContent = o ? o.title : "";
+  $("legend").hidden = role !== "shots";
+}
+
+function showOutput(role) {
+  const o = view.outputs.find((x) => x.role === role);
+  if (!o) return;
+  markOutput(role);
+  setImage(o.image, 1);
+}
+
+function setImage(url, scale) {
+  const seq = ++previewSeq;
+  const img = new Image();
+  img.onload = () => {
+    if (seq !== previewSeq) return;
+    view.image = img;
+    view.previewScale = scale;
+    view.zoom = null;  // a new photo or step preview starts fitted
+    draw();
+  };
+  img.src = url;
+}
+
 function render(st) {
   for (const [text, level] of st.logs) logLine(text, level);
   $("instruction").textContent = st.instruction;
@@ -73,21 +204,21 @@ function render(st) {
   run.textContent = st.run_label;
   run.disabled = st.finished;
   view.corners = st.corners;
+  const hasImage = st.preview_size[0] > 0;
+  renderSteps(st.steps);
+  renderCorners(st, hasImage);
+  renderResults(st.results);
   syncColourControls(st);
-  if (st.preview) {
-    const seq = ++previewSeq;
-    const img = new Image();
-    img.onload = () => {
-      if (seq !== previewSeq) return;
-      view.image = img;
-      view.previewScale = st.preview_scale;
-      view.zoom = null;  // a new photo or step preview starts fitted
-      draw();
-    };
-    img.src = st.preview;
+  if (!st.results) {
+    $("view-label").textContent = "";
+    $("legend").hidden = true;
+  }
+  if (st.preview && !(st.results && view.selected && view.selected !== "shots")) {
+    setImage(st.preview, st.preview_scale);
   } else {
     draw();
   }
+  renderOutputs(st);
 }
 
 // A Python exception's message is its whole traceback: show only the last line.
@@ -139,27 +270,47 @@ function draw() {
 
   const pts = view.corners.map(([x, y]) => [ox + x * scale, oy + y * scale]);
   if (!pts.length) return;
-  const accent = "#2563eb";
+  // Only the corner marks are drawn over the photo; the photo itself is untouched.
+  const accent = "#f97316", ink = "#1c1b19";
+  const path = () => {
+    ctx.beginPath();
+    pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+    if (pts.length === 4) ctx.closePath();
+  };
+  path();
+  ctx.lineWidth = 4 * dpr;
+  ctx.strokeStyle = "rgba(28,27,25,0.55)";
+  ctx.stroke();
+  path();
   ctx.lineWidth = 2 * dpr;
   ctx.strokeStyle = accent;
-  ctx.beginPath();
-  pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
-  if (pts.length === 4) ctx.closePath();
   ctx.stroke();
-  ctx.font = `bold ${12 * dpr}px "Segoe UI", system-ui, sans-serif`;
+  ctx.font = `bold ${11 * dpr}px Inter, "Segoe UI", system-ui, sans-serif`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   pts.forEach(([x, y], i) => {
-    ctx.fillStyle = accent;
     ctx.beginPath();
-    ctx.arc(x, y, 6 * dpr, 0, 2 * Math.PI);
+    ctx.arc(x, y, 9 * dpr, 0, 2 * Math.PI);
+    ctx.fillStyle = accent;
     ctx.fill();
-    ctx.fillStyle = "#fff";
-    ctx.strokeStyle = "rgba(0,0,0,0.6)";
-    ctx.lineWidth = 3 * dpr;
-    ctx.strokeText(String(i + 1), x + 12 * dpr, y - 12 * dpr);
-    ctx.fillText(String(i + 1), x + 12 * dpr, y - 12 * dpr);
+    ctx.lineWidth = 2 * dpr;
+    ctx.strokeStyle = ink;
+    ctx.stroke();
+    ctx.fillStyle = ink;
+    ctx.fillText(String(i + 1), x, y + 0.5 * dpr);
   });
+}
+
+// Zoom about the centre of the view (the +/− buttons); 0 notches = back to fit.
+function zoomButton(notches) {
+  if (!view.image || !view.fit) return;
+  const canvas = $("view");
+  const dpr = window.devicePixelRatio || 1;
+  const maxScale = MAX_CSS_PX_PER_IMAGE_PX * dpr * view.previewScale;
+  view.zoom = notches === 0 ? null :
+    zoomAt(view.fit, Math.pow(ZOOM_STEP, notches), canvas.width / 2, canvas.height / 2,
+           view.image.naturalWidth, view.image.naturalHeight, canvas.width, canvas.height, maxScale);
+  draw();
 }
 
 function onCanvasWheel(e) {
@@ -196,11 +347,22 @@ function onCanvasClick(e) {
 async function loadFile(file) {
   if (!file) return;
   $("file-name").textContent = file.name;
-  if (!bridge) { queuedFile = file; logLine(`Will open ${file.name} once the engine is ready.`); return; }
+  $("file-label").textContent = "Replace";
+  if (!bridge) {
+    queuedFile = file;
+    $("file-meta").textContent = "Opens once the engine is ready";
+    logLine(`Will open ${file.name} once the engine is ready.`);
+    return;
+  }
   try {
     const bytes = new Uint8Array(await file.arrayBuffer());
     pyodide.FS.writeFile(UPLOAD_PATH, bytes);
-    render(JSON.parse(loadUpload(bridge, file.name, UPLOAD_PATH)));
+    const st = JSON.parse(loadUpload(bridge, file.name, UPLOAD_PATH));
+    render(st);
+    if (st.step < 0 && st.preview_size[0] > 0) {
+      const [w, h] = st.preview_size.map((n) => Math.round(n * st.preview_scale));
+      $("file-meta").textContent = `${w} × ${h} px`;
+    }
   } catch (err) {
     logLine(`Couldn't open ${file.name}: ${errorText(err)}`, "error");
   } finally {
@@ -329,7 +491,15 @@ function wireEvents() {
     el.addEventListener("keydown", (e) => { if (e.key === "Enter") commitTarget(false); });
   }
   for (const id of ["unit", "range-unit"]) $(id).addEventListener("change", () => commitTarget(true));
-  $("inches").addEventListener("change", (e) => call("set_inches", e.target.checked));
+  for (const [id, inches] of [["units-in", true], ["units-mm", false]]) {
+    $(id).addEventListener("click", () => {
+      for (const b of [$("units-in"), $("units-mm")]) b.setAttribute("aria-pressed", String(b.id === id));
+      call("set_inches", inches);
+    });
+  }
+  $("zoom-in").addEventListener("click", () => zoomButton(2));
+  $("zoom-out").addEventListener("click", () => zoomButton(-2));
+  $("zoom-fit").addEventListener("click", () => zoomButton(0));
   $("undo").addEventListener("click", () => call("undo"));
   $("run").addEventListener("click", () => {
     if (busy) return;
