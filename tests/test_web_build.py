@@ -66,7 +66,8 @@ class TestBuild(unittest.TestCase):
     def test_page_has_controls(self):
         html = (self.site / "index.html").read_text(encoding="utf-8")
         for needle in ('id="file"', 'id="run"', 'id="undo"', 'id="console"', 'id="view"',
-                       'id="instruction"', 'id="inches"', "Your photo never leaves your computer"):
+                       'id="instruction"', 'id="units-in"', 'id="units-mm"', 'id="results"',
+                       'id="outputs"', "Your photo never leaves your computer"):
             self.assertIn(needle, html)
 
     def test_guard_rejects_repo_and_parents(self):
