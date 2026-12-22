@@ -1,6 +1,6 @@
 # FlyPlot
 
-[Tutorial video here.](https://www.youtube.com/watch?v=rYtVbr-RGIw)
+[Tutorial video here.](https://youtu.be/fJ_0J-01QdM)
 
 GUI tools to help measure blaster accuracy from a shot plot. Quantifies plot size, average spread, standard deviation radius, 95% CEP. The `shotplot/` package does the analysis, presets is where data is saved out to, tests contains some AI generated unit tests. Docs is mostly the "superpowers" skill collection that was used to guide Claude development of the refactor and GUI features. A lot of the underlying image processing pipeline, color detection algorithm, and outlier filtering mechanism was written back in the GPT-4 days. Homography, and a few other improvements in data analysis were more Opus 5.5 than myself.
 
